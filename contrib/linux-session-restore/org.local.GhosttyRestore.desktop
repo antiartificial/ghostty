@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ghostty (Scrollback Restore)
+Exec=ghostty-restore
+Icon=com.mitchellh.ghostty
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupWMClass=org.local.GhosttyRestore

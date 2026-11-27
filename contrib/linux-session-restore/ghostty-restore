@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+bindir=$(dirname "$(readlink -f "$0")")
+install -d -m 700 -- "${XDG_STATE_HOME:-$HOME/.local/state}/ghostty-restore"
+exec "$bindir/ghostty" --class=org.local.GhosttyRestore --gtk-single-instance=true --window-save-state=always --window-save-state-scrollback-size=10000000 "$@"
