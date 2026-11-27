@@ -549,6 +549,8 @@ pub const Surface = extern struct {
     };
 
     const Private = struct {
+        snapshot_id: u64 = 0,
+        snapshot_hash: ?u64 = null,
         /// The configuration that this surface is using.
         config: ?*Config = null,
 
@@ -2037,6 +2039,21 @@ pub const Surface = extern struct {
     /// Dump this surface's scrollback as styled VT bytes (for session restore).
     /// Returns null if the core surface isn't initialized or there's nothing to
     /// dump. Caller owns the returned memory. See `CoreSurface.dumpScrollbackVt`.
+    pub fn snapshotId(self: *Self) u64 {
+        if (self.private().snapshot_id == 0) self.private().snapshot_id = @import("../session.zig").newId();
+        return self.private().snapshot_id;
+    }
+
+    pub fn setSnapshotId(self: *Self, id: u64) void {
+        self.private().snapshot_id = id;
+    }
+    pub fn lastSnapshotHash(self: *Self) ?u64 {
+        return self.private().snapshot_hash;
+    }
+    pub fn setSnapshotHash(self: *Self, hash: ?u64) void {
+        self.private().snapshot_hash = hash;
+    }
+
     pub fn dumpScrollbackVt(self: *Self, alloc: Allocator, max_bytes: usize) !?[]const u8 {
         const cs = self.private().core_surface orelse return null;
         return try cs.dumpScrollbackVt(alloc, max_bytes);

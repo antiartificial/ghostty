@@ -196,6 +196,7 @@ pub const Tab = extern struct {
         command: ?configpkg.Command = null,
         working_directory: ?[:0]const u8 = null,
         title: ?[:0]const u8 = null,
+        tree: ?*const Surface.Tree = null,
         restore_scrollback: ?[]const u8 = null,
         /// Stable id to assign (from session restore). If null, a fresh random
         /// id is generated.
@@ -222,6 +223,15 @@ pub const Tab = extern struct {
 
         tab.as(gobject.Object).notifyByPspec(properties.config.impl.param_spec);
 
+        if (overrides.tree) |tree| {
+            priv.split_tree.setTree(tree);
+            var panes = tree.iterator();
+            while (panes.next()) |entry| {
+                _ = priv.split_tree.as(gobject.Object).bindProperty("is-split", entry.view.as(gobject.Object), "is-split", .{ .sync_create = true });
+            }
+            return tab;
+        }
+
         // Create our initial surface in the split tree.
         priv.split_tree.newSplit(.right, null, .{
             .command = overrides.command,
@@ -237,6 +247,10 @@ pub const Tab = extern struct {
             },
         };
 
+        if (tab.getSurfaceTree()) |tree| {
+            var panes = tree.iterator();
+            if (panes.next()) |entry| entry.view.setSnapshotId(tab.getId());
+        }
         return tab;
     }
 

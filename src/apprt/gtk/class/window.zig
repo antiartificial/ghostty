@@ -414,6 +414,7 @@ pub const Window = extern struct {
             command: ?configpkg.Command = null,
             working_directory: ?[:0]const u8 = null,
             title: ?[:0]const u8 = null,
+            tree: ?*const Surface.Tree = null,
             restore_scrollback: ?[]const u8 = null,
             id: ?u64 = null,
 
@@ -427,6 +428,7 @@ pub const Window = extern struct {
                 .command = overrides.command,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .tree = overrides.tree,
                 .restore_scrollback = overrides.restore_scrollback,
                 .id = overrides.id,
             },
@@ -441,6 +443,7 @@ pub const Window = extern struct {
             command: ?configpkg.Command = null,
             working_directory: ?[:0]const u8 = null,
             title: ?[:0]const u8 = null,
+            tree: ?*const Surface.Tree = null,
             restore_scrollback: ?[]const u8 = null,
             id: ?u64 = null,
 
@@ -457,6 +460,7 @@ pub const Window = extern struct {
                 .command = overrides.command,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .tree = overrides.tree,
                 .restore_scrollback = overrides.restore_scrollback,
                 .id = overrides.id,
             },

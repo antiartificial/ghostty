@@ -17,7 +17,7 @@ const CoreConfig = configpkg.Config;
 const log = std.log.scoped(.gtk_session);
 
 /// The subdirectory (under the XDG state directory) and filename we use.
-const subdir = "ghostty";
+const subdir = "ghostty-restore";
 const filename = "session.json";
 const filename_tmp = "session.json.tmp";
 
@@ -49,7 +49,13 @@ pub const Session = struct {
         tabs: []const Tab = &.{},
     };
 
+    pub const Pane = struct { id: u64, working_directory: ?[]const u8, title: ?[]const u8 };
+    pub const Node = union(enum) {
+        leaf: Pane,
+        split: struct { layout: enum { horizontal, vertical }, ratio: f32, left: u16, right: u16 },
+    };
     pub const Tab = struct {
+        nodes: []const Node = &.{},
         /// Stable random identifier for this tab (see `newId`). This is the
         /// key for the tab's scrollback file (`<id>.vt`). 0 means "unset".
         id: u64 = 0,

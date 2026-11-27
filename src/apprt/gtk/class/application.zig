@@ -195,6 +195,7 @@ pub const Application = extern struct {
         /// The timer used to quit the application after the last window is
         /// closed. Even if there is no quit delay set, this is the state
         /// used to determine to close the app.
+        snapshot_timer: ?c_uint = null,
         quit_timer: union(enum) {
             off,
             active: c_uint,
@@ -753,57 +754,57 @@ pub const Application = extern struct {
                 const child = page.getChild();
                 const tab = gobject.ext.cast(Tab, child) orelse continue;
 
-                const surface = tab.getActiveSurface() orelse {
-                    // Preserve the tab (with its stable id) even if we can't
-                    // read the surface.
-                    const id = tab.getId();
-                    all_tab_ids.append(alloc, id) catch {};
-                    tabs.append(alloc, .{ .id = id }) catch return;
-                    continue;
+                const tree = tab.getSurfaceTree() orelse continue;
+                const nodes = alloc.alloc(session.Session.Node, tree.nodes.len) catch return;
+                for (tree.nodes, nodes) |node_data, *dst| switch (node_data) {
+                    .split => |sp| dst.* = .{ .split = .{
+                        .layout = if (sp.layout == .horizontal) .horizontal else .vertical,
+                        .ratio = sp.ratio,
+                        .left = @intFromEnum(sp.left),
+                        .right = @intFromEnum(sp.right),
+                    } },
+                    .leaf => |surface| {
+                        // Working directory: prefer the live pwd (from shell
+                        // integration). Fall back to the restore-time override so that
+                        // restored tabs which were never shown (so their shell never
+                        // started and pwd is still null) keep their directory across
+                        // save cycles instead of collapsing to the default.
+                        const wd_src = surface.getPwd() orelse surface.getOverrideWorkingDirectory();
+                        const wd: ?[]const u8 = if (wd_src) |pwd|
+                            (alloc.dupe(u8, pwd) catch null)
+                        else
+                            null;
+
+                        // Title: persist the meaningful title -- a user-set tab title
+                        // override if present, otherwise the surface's effective title
+                        // (its own override, else the terminal-set title). We avoid the
+                        // tab's *computed* title because that includes a "Ghostty"
+                        // default and bell/zoom decorations. On restore this is applied
+                        // as a (pinned) title override.
+                        const title_src = tab.getTitleOverride() orelse surface.getEffectiveTitle();
+                        const title: ?[]const u8 = if (title_src) |t|
+                            (alloc.dupe(u8, t) catch null)
+                        else
+                            null;
+
+                        const tab_id = surface.snapshotId();
+                        all_tab_ids.append(alloc, tab_id) catch {};
+
+                        // Collect realized tabs as scrollback dump targets. Unrealized
+                        // tabs (shell not started, e.g. a restored tab never shown) are
+                        // skipped so their saved scrollback file is preserved rather
+                        // than overwritten with empty content.
+                        if (scrollback_size > 0 and surface.core() != null) {
+                            scrollback_targets.append(alloc, .{
+                                .id = tab_id,
+                                .surface = surface,
+                            }) catch {};
+                        }
+
+                        dst.* = .{ .leaf = .{ .id = tab_id, .working_directory = wd, .title = title } };
+                    },
                 };
-
-                // Working directory: prefer the live pwd (from shell
-                // integration). Fall back to the restore-time override so that
-                // restored tabs which were never shown (so their shell never
-                // started and pwd is still null) keep their directory across
-                // save cycles instead of collapsing to the default.
-                const wd_src = surface.getPwd() orelse surface.getOverrideWorkingDirectory();
-                const wd: ?[]const u8 = if (wd_src) |pwd|
-                    (alloc.dupe(u8, pwd) catch null)
-                else
-                    null;
-
-                // Title: persist the meaningful title -- a user-set tab title
-                // override if present, otherwise the surface's effective title
-                // (its own override, else the terminal-set title). We avoid the
-                // tab's *computed* title because that includes a "Ghostty"
-                // default and bell/zoom decorations. On restore this is applied
-                // as a (pinned) title override.
-                const title_src = tab.getTitleOverride() orelse surface.getEffectiveTitle();
-                const title: ?[]const u8 = if (title_src) |t|
-                    (alloc.dupe(u8, t) catch null)
-                else
-                    null;
-
-                const tab_id = tab.getId();
-                all_tab_ids.append(alloc, tab_id) catch {};
-
-                // Collect realized tabs as scrollback dump targets. Unrealized
-                // tabs (shell not started, e.g. a restored tab never shown) are
-                // skipped so their saved scrollback file is preserved rather
-                // than overwritten with empty content.
-                if (scrollback_size > 0 and surface.core() != null) {
-                    scrollback_targets.append(alloc, .{
-                        .id = tab_id,
-                        .surface = surface,
-                    }) catch {};
-                }
-
-                tabs.append(alloc, .{
-                    .id = tab_id,
-                    .working_directory = wd,
-                    .title = title,
-                }) catch return;
+                tabs.append(alloc, .{ .id = tab.getId(), .nodes = nodes }) catch return;
             }
 
             if (tabs.items.len == 0) continue;
@@ -882,11 +883,16 @@ pub const Application = extern struct {
                 };
                 if (dump_) |dump| {
                     defer gpa.free(dump);
+                    const digest = std.hash.Wyhash.hash(0, dump);
+                    if (target.surface.lastSnapshotHash() == digest) continue;
                     session.writeScrollback(gpa, target.id, dump) catch |err| {
                         log.warn("failed to write scrollback id={d} err={}", .{ target.id, err });
+                        continue;
                     };
+                    target.surface.setSnapshotHash(digest);
                 } else {
                     // Realized tab with empty scrollback: clear any stale file.
+                    target.surface.setSnapshotHash(null);
                     session.deleteScrollback(gpa, target.id);
                 }
             }
@@ -899,6 +905,40 @@ pub const Application = extern struct {
     /// Attempt to restore a previously saved session. Returns true if at least
     /// one window was restored, in which case the caller should not open the
     /// default empty window.
+    fn restoredLayout(self: *Self, scratch: Allocator, data: session.Session.Tab, budget: usize) ?Surface.Tree {
+        if (data.nodes.len == 0 or data.nodes.len > 65535) return null;
+        const seen = scratch.alloc(bool, data.nodes.len) catch return null;
+        @memset(seen, false);
+        return self.restoreNode(scratch, data.nodes, seen, 0, 0, budget) catch null;
+    }
+
+    fn restoreNode(self: *Self, scratch: Allocator, nodes: []const session.Session.Node, seen: []bool, index: usize, depth: usize, budget: usize) !Surface.Tree {
+        if (index >= nodes.len or seen[index] or depth > 128) return error.InvalidLayout;
+        seen[index] = true;
+        const gpa = self.allocator();
+        switch (nodes[index]) {
+            .leaf => |pane| {
+                const surface = Surface.new(.{
+                    .working_directory = if (pane.working_directory) |s| try scratch.dupeZ(u8, s) else null,
+                    .title = if (pane.title) |s| try scratch.dupeZ(u8, s) else null,
+                    .restore_scrollback = if (budget > 0) session.readScrollback(scratch, pane.id) catch null else null,
+                });
+                _ = surface.refSink();
+                defer surface.unref();
+                surface.setSnapshotId(pane.id);
+                return Surface.Tree.init(gpa, surface);
+            },
+            .split => |sp| {
+                if (!(sp.ratio >= 0 and sp.ratio <= 1)) return error.InvalidRatio;
+                var left = try self.restoreNode(scratch, nodes, seen, sp.left, depth + 1, budget);
+                defer left.deinit();
+                var right = try self.restoreNode(scratch, nodes, seen, sp.right, depth + 1, budget);
+                defer right.deinit();
+                return left.split(gpa, .root, if (sp.layout == .horizontal) .right else .down, @floatCast(sp.ratio), &right);
+            },
+        }
+    }
+
     fn tryRestoreSession(self: *Self) bool {
         const priv = self.private();
         const config = priv.config.get();
@@ -969,10 +1009,13 @@ pub const Application = extern struct {
 
             // First tab opens the window.
             const first = win_data.tabs[0];
+            var first_tree = self.restoredLayout(alloc, first, scrollback_size);
+            defer if (first_tree) |*tree| tree.deinit();
             const win = Action.newWindowReturning(self, null, .{
+                .tree = if (first_tree) |*tree| tree else null,
                 .working_directory = dupeOptZ(alloc, first.working_directory),
                 .title = dupeOptZ(alloc, first.title),
-                .restore_scrollback = readScrollback(alloc, scrollback_size, first),
+                .restore_scrollback = if (first_tree == null) readScrollback(alloc, scrollback_size, first) else null,
                 .id = idOrNull(first.id),
             }, size, idOrNull(win_data.id)) catch |err| {
                 log.warn("failed to restore window err={}", .{err});
@@ -981,10 +1024,13 @@ pub const Application = extern struct {
 
             // Remaining tabs are added to the same window.
             for (win_data.tabs[1..]) |tab_data| {
+                var next_tree = self.restoredLayout(alloc, tab_data, scrollback_size);
+                defer if (next_tree) |*tree| tree.deinit();
                 win.newTabForWindow(null, .{
+                    .tree = if (next_tree) |*tree| tree else null,
                     .working_directory = dupeOptZ(alloc, tab_data.working_directory),
                     .title = dupeOptZ(alloc, tab_data.title),
-                    .restore_scrollback = readScrollback(alloc, scrollback_size, tab_data),
+                    .restore_scrollback = if (next_tree == null) readScrollback(alloc, scrollback_size, tab_data) else null,
                     .id = idOrNull(tab_data.id),
                 });
             }
@@ -1655,6 +1701,7 @@ pub const Application = extern struct {
 
         // Setup our event loop
         self.startupXev();
+        self.private().snapshot_timer = glib.timeoutAdd(30000, snapshotTick, self);
 
         // Setup our style manager (light/dark mode)
         self.startupStyleManager();
@@ -1859,6 +1906,10 @@ pub const Application = extern struct {
 
     fn dispose(self: *Self) callconv(.c) void {
         const priv = self.private();
+        if (priv.snapshot_timer) |id| {
+            _ = glib.Source.remove(id);
+            priv.snapshot_timer = null;
+        }
         if (priv.config_errors_dialog.get()) |diag| {
             diag.close();
             diag.unref(); // strong ref from get()
@@ -1919,6 +1970,12 @@ pub const Application = extern struct {
         self: *Self,
     ) callconv(.c) void {
         self.quitNow();
+    }
+
+    fn snapshotTick(ud: ?*anyopaque) callconv(.c) c_int {
+        const self: *Self = @ptrCast(@alignCast(ud));
+        self.saveSession(true);
+        return 1;
     }
 
     fn handleQuitTimerExpired(ud: ?*anyopaque) callconv(.c) c_int {
@@ -2663,6 +2720,7 @@ const Action = struct {
             command: ?configpkg.Command = null,
             working_directory: ?[:0]const u8 = null,
             title: ?[:0]const u8 = null,
+            tree: ?*const Surface.Tree = null,
             restore_scrollback: ?[]const u8 = null,
             /// Stable id for the window's first tab (session restore).
             id: ?u64 = null,
@@ -2692,6 +2750,7 @@ const Action = struct {
                 .command = overrides.command,
                 .working_directory = overrides.working_directory,
                 .title = overrides.title,
+                .tree = overrides.tree,
                 .restore_scrollback = overrides.restore_scrollback,
                 .id = overrides.id,
             },
@@ -2708,6 +2767,7 @@ const Action = struct {
             command: ?configpkg.Command = null,
             working_directory: ?[:0]const u8 = null,
             title: ?[:0]const u8 = null,
+            tree: ?*const Surface.Tree = null,
             restore_scrollback: ?[]const u8 = null,
             id: ?u64 = null,
 
@@ -2731,6 +2791,7 @@ const Action = struct {
             .command = overrides.command,
             .working_directory = overrides.working_directory,
             .title = overrides.title,
+            .tree = overrides.tree,
             .restore_scrollback = overrides.restore_scrollback,
             .id = overrides.id,
         });
