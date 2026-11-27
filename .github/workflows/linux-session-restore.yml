@@ -1,0 +1,52 @@
+name: Linux session restoration
+on:
+  push:
+    branches: [linux-session-restore]
+  pull_request:
+    branches: [linux-session-restore]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: session-restore-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Install headless test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fish xvfb python3-xlib dbus-daemon libgl1-mesa-dri
+
+      - uses: cachix/install-nix-action@1ca7d21a94afc7c957383a2d217460d980de4934
+
+      - name: Build the checked-out GTK application
+        run: |
+          nix build -L .#ghostty
+          mkdir -p "$RUNNER_TEMP/restore-bin"
+          ln -s "$PWD/result/bin/ghostty" "$RUNNER_TEMP/restore-bin/ghostty"
+          install -m755 contrib/linux-session-restore/ghostty-restore "$RUNNER_TEMP/restore-bin/"
+          echo "GHOSTTY_RESTORE=$RUNNER_TEMP/restore-bin/ghostty-restore" >> "$GITHUB_ENV"
+
+      - name: Check periodic snapshots and idle writes after SIGKILL
+        run: dbus-run-session -- bash contrib/linux-session-restore/check-idle.sh
+
+      - name: Check same-directory panes after SIGKILL
+        run: dbus-run-session -- /usr/bin/python3 contrib/linux-session-restore/check-layout.py
+
+      - name: Check nested uneven splits after SIGKILL
+        run: dbus-run-session -- /usr/bin/python3 contrib/linux-session-restore/check-nested.py
+
+      - name: Print test diagnostics on failure
+        if: failure()
+        run: |
+          find /tmp -user "$(id -un)" -type f \( -name first.log -o -name restored.log -o -name second.log -o -name xvfb.log \) -exec tail -v -n 60 {} + 2>/dev/null || true
