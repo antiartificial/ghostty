@@ -37,6 +37,20 @@ jobs:
           install -m755 contrib/linux-session-restore/ghostty-restore "$RUNNER_TEMP/restore-bin/"
           echo "GHOSTTY_RESTORE=$RUNNER_TEMP/restore-bin/ghostty-restore" >> "$GITHUB_ENV"
 
+      - name: Configure Mesa for headless GTK on a Nix-built executable
+        run: |
+          driver=$(nix build --no-link --print-out-paths --impure --expr '
+            let pkgs = (builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.x86_64-linux;
+            in pkgs.buildEnv { name = "ghostty-test-gl"; paths = [ pkgs.mesa pkgs.mesa.drivers ]; }')
+          sudo ln -s "$driver" /run/opengl-driver
+          test -e "$driver/lib/dri/swrast_dri.so"
+          test -f "$driver/share/glvnd/egl_vendor.d/50_mesa.json"
+          {
+            echo "LIBGL_DRIVERS_PATH=$driver/lib/dri"
+            echo "__EGL_VENDOR_LIBRARY_FILENAMES=$driver/share/glvnd/egl_vendor.d/50_mesa.json"
+            echo "GSK_RENDERER=gl"
+          } >> "$GITHUB_ENV"
+
       - name: Check periodic snapshots and idle writes after SIGKILL
         run: dbus-run-session -- bash contrib/linux-session-restore/check-idle.sh
 
@@ -49,4 +63,4 @@ jobs:
       - name: Print test diagnostics on failure
         if: failure()
         run: |
-          find /tmp -user "$(id -un)" -type f \( -name first.log -o -name restored.log -o -name second.log -o -name xvfb.log \) -exec tail -v -n 60 {} + 2>/dev/null || true
+          find "${TMPDIR:-/tmp}" -user "$(id -un)" -type f \( -name first.log -o -name restored.log -o -name second.log -o -name xvfb.log \) -exec tail -v -n 60 {} + 2>/dev/null || true
