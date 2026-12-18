@@ -525,6 +525,7 @@ pub const Tab = extern struct {
     fn closureComputedTitle(
         _: *Self,
         config_: ?*Config,
+        pwd_: ?[*:0]const u8,
         terminal_: ?[*:0]const u8,
         surface_override_: ?[*:0]const u8,
         tab_override_: ?[*:0]const u8,
@@ -535,10 +536,14 @@ pub const Tab = extern struct {
         const zoomed = zoomed_ != 0;
         const bell_ringing = bell_ringing_ != 0;
 
-        // Our plain title is the manually tab overridden title if it exists,
-        // otherwise the overridden title if it exists, otherwise
-        // the terminal title if it exists, otherwise a default string.
-        const plain = plain: {
+        // Follow the active pane, including before its restored shell starts.
+        // Keep the existing title precedence until a directory is available.
+        const plain: []const u8 = plain: {
+            if (pwd_) |value| {
+                const path = std.mem.trimEnd(u8, std.mem.span(value), "/");
+                if (path.len != 0) break :plain std.fs.path.basename(path);
+                if (value[0] == '/') break :plain "/";
+            }
             const default = "Ghostty";
             const config_title: ?[*:0]const u8 = title: {
                 const config = config_ orelse break :title null;

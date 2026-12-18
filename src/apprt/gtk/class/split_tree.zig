@@ -443,8 +443,10 @@ pub const SplitTree = extern struct {
     /// This does not ref the value.
     pub fn getActiveSurface(self: *Self) ?*Surface {
         const tree = self.getTree() orelse return null;
-        const handle = self.getActiveSurfaceHandle() orelse return null;
-        return tree.nodes[handle.idx()].leaf;
+        if (self.getActiveSurfaceHandle()) |handle| return tree.nodes[handle.idx()].leaf;
+        // A background tab restored from disk may never have received focus.
+        var panes = tree.iterator();
+        return if (panes.next()) |entry| entry.view else null;
     }
 
     fn getActiveSurfaceHandle(self: *Self) ?Surface.Tree.Node.Handle {
