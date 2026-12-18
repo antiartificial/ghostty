@@ -733,6 +733,7 @@ pub const Surface = extern struct {
         });
         const alloc = Application.default().allocator();
         const priv: *Private = self.private();
+        if (overrides.working_directory) |wd| priv.pwd = glib.ext.dupeZ(u8, wd);
         priv.overrides = .{
             .command = if (overrides.command) |c| c.clone(alloc) catch null else null,
             .working_directory = if (overrides.working_directory) |wd| alloc.dupeZ(u8, wd) catch null else null,
@@ -786,6 +787,7 @@ pub const Surface = extern struct {
             // Setup our cwd if configured to inherit
             if (apprt.surface.shouldInheritWorkingDirectory(context, config_obj.get())) {
                 if (parent.rt_surface.surface.getPwd()) |pwd| {
+                    if (priv.pwd) |old| glib.free(@ptrCast(@constCast(old)));
                     priv.pwd = glib.ext.dupeZ(u8, pwd);
                     self.as(gobject.Object).notifyByPspec(properties.pwd.impl.param_spec);
                 }
